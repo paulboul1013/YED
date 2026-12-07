@@ -23,6 +23,7 @@
 #define YED_VERSION "0.0.1"
 #define YED_TAB_STOP 4
 #define YED_QUIT_TIMES 2
+#define YED_FAST_MOVE_STEP 5 //cells moved by ctrl + arrow keys
 
 enum editor_key {
 	BACKSPACE = 127,
@@ -36,7 +37,11 @@ enum editor_key {
 	PAGE_UP,
 	PAGE_DOWN,
 	MOUSE_SCROLL_UP,
-	MOUSE_SCROLL_DOWN
+	MOUSE_SCROLL_DOWN,
+	CTRL_ARROW_LEFT,
+	CTRL_ARROW_RIGHT,
+	CTRL_ARROW_UP,
+	CTRL_ARROW_DOWN
 };
 
 enum editor_hight_light {
@@ -216,6 +221,19 @@ int editor_readkey() {
 						case '6' : return PAGE_DOWN;
 						case '7' : return HOME_KEY;
 						case '8' : return END_KEY;
+					}
+				}
+				else if (seq[2]==';') { //modified arrow keys: ESC[1;<modifier><A-D>
+					char modifier,final;
+					if (read(STDIN_FILENO,&modifier,1)!=1 || read(STDIN_FILENO,&final,1)!=1) {
+						return '\x1b';
+					}
+					int ctrl = (modifier=='5'); //5 = ctrl, other modifiers act as a plain arrow
+					switch (final) {
+						case 'A' : return ctrl ? CTRL_ARROW_UP : ARROW_UP;
+						case 'B' : return ctrl ? CTRL_ARROW_DOWN : ARROW_DOWN;
+						case 'C' : return ctrl ? CTRL_ARROW_RIGHT : ARROW_RIGHT;
+						case 'D' : return ctrl ? CTRL_ARROW_LEFT : ARROW_LEFT;
 					}
 				}
 			} 
@@ -1209,6 +1227,18 @@ void editor_process_keypress() {
 		case ARROW_RIGHT:
 			editor_move_cursor(c);
 			break;
+
+		case CTRL_ARROW_UP:
+		case CTRL_ARROW_DOWN:
+		case CTRL_ARROW_LEFT:
+		case CTRL_ARROW_RIGHT:{
+			int key = ARROW_LEFT + (c - CTRL_ARROW_LEFT); //same order as the plain arrows
+			int times = YED_FAST_MOVE_STEP;
+			while (times--) {
+				editor_move_cursor(key);
+			}
+			break;
+		}
 
 		case CTRL_KEY('l'):
 		case '\x1b': //[ character
