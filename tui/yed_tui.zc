@@ -1,0 +1,201 @@
+// The editor's screen, drawn with zenc-tui and offered to C.
+//
+// Every function here without `self` is a plain C function once transpiled
+// (see yed_tui.h): main.c calls them to fill a TuiScreen, and TuiRenderer
+// turns it into the bytes that change only the cells that differ from the
+// previous frame.
+
+import "tui.zc"
+
+// Keep in step with `enum yed_style` in yed_tui.h.
+def YED_STYLE_TEXT = 0;
+def YED_STYLE_CURRENT_LINE = 1;
+def YED_STYLE_GUTTER = 2;
+def YED_STYLE_GUTTER_CURRENT = 3;
+def YED_STYLE_GUTTER_RULE = 4;
+def YED_STYLE_EMPTY = 5;
+def YED_STYLE_COMMENT = 6;
+def YED_STYLE_KEYWORD1 = 7;
+def YED_STYLE_KEYWORD2 = 8;
+def YED_STYLE_STRING = 9;
+def YED_STYLE_NUMBER = 10;
+def YED_STYLE_MATCH = 11;
+def YED_STYLE_CONTROL = 12;
+def YED_STYLE_STATUS_BADGE = 13;
+def YED_STYLE_STATUS = 14;
+def YED_STYLE_STATUS_MODIFIED = 15;
+def YED_STYLE_STATUS_MUTED = 16;
+def YED_STYLE_MESSAGE = 17;
+def YED_STYLE_WELCOME_TITLE = 18;
+def YED_STYLE_WELCOME_TEXT = 19;
+def YED_STYLE_COUNT = 20;
+
+// The palette.
+def YED_ACCENT: u32 = 0x7aa2f7;
+def YED_STATUS_FROM: u32 = 0x2a2f45;
+def YED_STATUS_TO: u32 = 0x1a1b26;
+def YED_KEY_CAP: u32 = 0x3b4261;
+def YED_KEY_TEXT: u32 = 0x9aa5ce;
+
+struct YedTui {
+    frame: TuiFrame;
+    renderer: TuiRenderer;
+    styles: TuiStyle[20];
+    ready: bool;
+}
+
+let yed_tui: YedTui;
+
+fn yed_rgb(hex: u32) -> TuiStyle {
+    return TuiStyle::plain().with_foreground(TuiColor::rgb(hex));
+}
+
+fn yed_tui_setup(columns: int, rows: int) {
+    yed_tui.frame = TuiFrame::new(columns, rows);
+    yed_tui.frame.theme.border_chars = TuiBorder::rounded();
+    yed_tui.frame.theme.border = yed_rgb(0x565f89);
+    yed_tui.frame.theme.title = yed_rgb(YED_ACCENT).with(TUI_BOLD);
+    yed_tui.frame.theme.scroll_thumb = yed_rgb(0x565f89);
+    yed_tui.renderer = TuiRenderer::new(TuiColorDepth::detect());
+
+    yed_tui.styles[YED_STYLE_TEXT] = yed_rgb(0xc0caf5);
+    yed_tui.styles[YED_STYLE_CURRENT_LINE] = TuiStyle::plain().with_background(TuiColor::rgb(0x292e42));
+    yed_tui.styles[YED_STYLE_GUTTER] = yed_rgb(0x565f89);
+    yed_tui.styles[YED_STYLE_GUTTER_CURRENT] = yed_rgb(0xe0af68).with(TUI_BOLD);
+    yed_tui.styles[YED_STYLE_GUTTER_RULE] = yed_rgb(0x3b4261);
+    yed_tui.styles[YED_STYLE_EMPTY] = yed_rgb(0x3b4261);
+    yed_tui.styles[YED_STYLE_COMMENT] = yed_rgb(0x737aa2).with(TUI_ITALIC);
+    yed_tui.styles[YED_STYLE_KEYWORD1] = yed_rgb(0xbb9af7).with(TUI_BOLD);
+    yed_tui.styles[YED_STYLE_KEYWORD2] = yed_rgb(0x2ac3de);
+    yed_tui.styles[YED_STYLE_STRING] = yed_rgb(0x9ece6a);
+    yed_tui.styles[YED_STYLE_NUMBER] = yed_rgb(0xff9e64);
+    yed_tui.styles[YED_STYLE_MATCH] = TuiStyle::plain().with_foreground(TuiColor::rgb(0x1a1b26))
+                             .with_background(TuiColor::rgb(0xe0af68)).with(TUI_BOLD);
+    yed_tui.styles[YED_STYLE_CONTROL] = yed_rgb(0xf7768e).with(TUI_REVERSE);
+    yed_tui.styles[YED_STYLE_STATUS_BADGE] = TuiStyle::plain().with_foreground(TuiColor::rgb(0x1a1b26))
+                                    .with_background(TuiColor::rgb(YED_ACCENT)).with(TUI_BOLD);
+    yed_tui.styles[YED_STYLE_STATUS] = yed_rgb(0xc0caf5).with(TUI_BOLD);
+    yed_tui.styles[YED_STYLE_STATUS_MODIFIED] = yed_rgb(0xe0af68).with(TUI_BOLD);
+    yed_tui.styles[YED_STYLE_STATUS_MUTED] = yed_rgb(0x9aa5ce);
+    yed_tui.styles[YED_STYLE_MESSAGE] = TuiStyle::plain().with_foreground(TuiColor::rgb(0x1a1b26))
+                               .with_background(TuiColor::rgb(0xe0af68));
+    yed_tui.styles[YED_STYLE_WELCOME_TITLE] = yed_rgb(YED_ACCENT).with(TUI_BOLD);
+    yed_tui.styles[YED_STYLE_WELCOME_TEXT] = yed_rgb(0x9aa5ce);
+    yed_tui.ready = true;
+}
+
+fn yed_style(id: int) -> TuiStyle {
+    if id < 0 || id >= YED_STYLE_COUNT { return yed_tui.styles[YED_STYLE_TEXT]; }
+    return yed_tui.styles[id];
+}
+
+fn yed_tui_begin(columns: int, rows: int) {
+    if !yed_tui.ready { yed_tui_setup(columns, rows); }
+    let screen = &yed_tui.frame.screen;
+    if screen.width != columns || screen.height != rows { screen.resize(columns, rows); }
+    screen.clear();
+}
+
+fn yed_tui_put(x: int, y: int, ch: int, style: int) {
+    yed_tui.frame.screen.put(x, y, (rune)ch, yed_style(style));
+}
+
+fn yed_tui_text(x: int, y: int, text: char*, length: int, style: int) -> int {
+    let screen = &yed_tui.frame.screen;
+    return screen.bytes_in(screen.area(), x, y, text, (usize)length, yed_style(style));
+}
+
+fn yed_tui_fill(x: int, y: int, width: int, style: int) {
+    yed_tui.frame.screen.fill(TuiRect::new(x, y, width, 1), ' ', yed_style(style));
+}
+
+fn yed_tui_scroll_thumb(x: int, y: int, height: int, total: int, offset: int) {
+    let state = TuiScrollState::new();
+    state.layout(total, height);
+    state.offset = offset;
+    state.clamp();
+    TuiScrollArea::draw_thumb(&yed_tui.frame, TuiRect::new(x, y, 1, height), &state);
+}
+
+fn yed_tui_status_bar(y: int, file: char*, modified: int, right: char*) {
+    let frame = &yed_tui.frame;
+    let row = TuiRect::new(0, y, frame.screen.width, 1);
+    TuiDraw::gradient_fill(frame, row, TuiColor::rgb(YED_STATUS_FROM), TuiColor::rgb(YED_STATUS_TO));
+    let x = frame.screen.text(0, y, " YED ", yed_style(YED_STYLE_STATUS_BADGE));
+    x += 1;
+    let right_x = TuiDraw::text_right(frame, row.inset_xy(1, 0), y, right, yed_style(YED_STYLE_STATUS_MUTED));
+    let room = TuiRect::new(x, y, right_x - 1 - x, 1);
+    if modified != 0 { room.width -= 2; }
+    let used = TuiDraw::text_ellipsis(frame, room, x, y, file, yed_style(YED_STYLE_STATUS));
+    if modified != 0 && room.width > 0 {
+        // ASCII: '●' is ambiguous-width and some consoles (conhost with a CJK code
+        // page) draw it two cells wide, leaving half of it behind when it goes.
+        frame.screen.put(x + used + 1, y, '*', yed_style(YED_STYLE_STATUS_MODIFIED));
+    }
+}
+
+fn yed_tui_message_bar(y: int, message: char*) {
+    let frame = &yed_tui.frame;
+    if message != NULL && message[0] != 0 {
+        let width = TuiText::width(message) + 2;
+        if width > frame.screen.width { width = frame.screen.width; }
+        let area = TuiRect::new(0, y, width, 1);
+        frame.screen.fill(area, ' ', yed_style(YED_STYLE_MESSAGE));
+        TuiDraw::text_ellipsis(frame, area.inset_xy(1, 0), 1, y, message, yed_style(YED_STYLE_MESSAGE));
+        return;
+    }
+    let cap = TuiColor::rgb(YED_KEY_CAP);
+    let text = TuiColor::rgb(YED_KEY_TEXT);
+    let x = 0;
+    x += TuiDraw::key_hint(frame, x, y, "^S", "save", cap, text);
+    x += TuiDraw::key_hint(frame, x, y, "^F", "find", cap, text);
+    TuiDraw::key_hint(frame, x, y, "^Q", "quit", cap, text);
+}
+
+fn yed_tui_welcome(x: int, y: int, width: int, height: int, version: char*) {
+    let frame = &yed_tui.frame;
+    let area = TuiRect::new(x, y, width, height);
+    let card = area.center(36, 7);
+    if card.width < 24 || card.height < 7 {
+        let line = frame.keep(f"YED editor -- version {version}");
+        let line_width = TuiText::width(line);
+        let middle = TuiRect::new(x, y + height / 3, width, 1);
+        let left = x + (width - line_width) / 2;
+        if left < x { left = x; }
+        TuiDraw::text_ellipsis(frame, middle, left, middle.y, line, yed_style(YED_STYLE_WELCOME_TEXT));
+        return;
+    }
+    let inside = TuiDraw::box(frame, card, " YED ", frame.theme.border);
+    let title = "Yet another EDitor";
+    let subtitle = frame.keep(f"version {version}");
+    frame.screen.text(inside.x + (inside.width - TuiText::width(title)) / 2, inside.y + 1,
+                      title, yed_style(YED_STYLE_WELCOME_TITLE));
+    frame.screen.text(inside.x + (inside.width - TuiText::width(subtitle)) / 2, inside.y + 2,
+                      subtitle, yed_style(YED_STYLE_WELCOME_TEXT));
+    let cap = TuiColor::rgb(YED_KEY_CAP);
+    let text = TuiColor::rgb(YED_KEY_TEXT);
+    let hints = inside.x + 2;
+    hints += TuiDraw::key_hint(frame, hints, inside.y + 4, "^S", "save", cap, text) - 2;
+    hints += TuiDraw::key_hint(frame, hints, inside.y + 4, "^F", "find", cap, text) - 2;
+    TuiDraw::key_hint(frame, hints, inside.y + 4, "^Q", "quit", cap, text);
+}
+
+fn yed_tui_render(length: usize*) -> char* {
+    let output = yed_tui.renderer.render(&yed_tui.frame.screen);
+    // main.c moves the cursor itself after these bytes.
+    yed_tui.renderer.cursor_x = -1;
+    yed_tui.frame.end();
+    *length = output.length();
+    return output.data();
+}
+
+fn yed_tui_invalidate() {
+    yed_tui.renderer.invalidate();
+}
+
+fn yed_tui_row_text(y: int, buffer: char*, capacity: int) -> int {
+    if capacity <= 0 { return 0; }
+    let text = yed_tui.frame.screen.row_text(y);
+    snprintf(buffer, (usize)capacity, "%s", text.c_str());
+    return (int)strlen(buffer);
+}

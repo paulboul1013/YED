@@ -15,6 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "tui/yed_tui.h"
+
 //defines
 #define CTRL_KEY(k) ((k) & 0x1f)
 
@@ -147,6 +149,7 @@ void disable_rawmode() {
 	}
 	write(STDOUT_FILENO, "\x1b[?1000l", 8); //disable basic mouse reporting
 	write(STDOUT_FILENO, "\x1b[?1006l", 8); //disable SGR extended mouse mode
+	write(STDOUT_FILENO, "\x1b[0m\x1b[?25h", 10); //reset colors and show cursor
 	write(STDOUT_FILENO, "\x1b[?1049l", 8); //disable alternate screen buffer
 }
 
@@ -484,24 +487,24 @@ void editor_select_syntax_highlight() {
 	}
 }
 
-//maps values in hl to actual ANSI color codes
-int editor_syntax_to_color(int hl) {
+//maps values in hl to the styles of yed_tui.h
+int editor_syntax_to_style(int hl) {
 	switch (hl) {
 		case HL_COMMENT:
 		case HL_MLCOMMENT:
-			return 36; //cyan(青色)
+			return YED_STYLE_COMMENT;
 		case HL_KEYWORD1:
-			return 33; //yellow
+			return YED_STYLE_KEYWORD1;
 		case HL_KEYWORD2:
-			return 32; //green
+			return YED_STYLE_KEYWORD2;
 		case HL_STRING:
-			return 35; //magenta(洋紅色)
+			return YED_STYLE_STRING;
 		case HL_NUMBER:
-			return 31; //red
+			return YED_STYLE_NUMBER;
 		case HL_MATCH:
-			return 34; //blue
+			return YED_STYLE_MATCH;
 		default:
-			return 37; //white
+			return YED_STYLE_TEXT;
 	}
 }
 
@@ -899,156 +902,113 @@ void editor_scroll() {
 	}
 }
 
-void editor_draw_rows(struct abuf *ab) {
+//length of the UTF-8 sequence that starts with byte c (1 for anything else)
+int utf8_sequence_length(unsigned char c) {
+	if (c >= 0xf0 && c < 0xf8) return 4;
+	if (c >= 0xe0) return c < 0xf0 ? 3 : 1;
+	if (c >= 0xc0) return 2;
+	return 1;
+}
+
+//draws the visible part of one file row from screen column x on row y.
+//every byte takes one column, as the cursor counts them: a multi-byte
+//UTF-8 character is drawn at its first byte and its other bytes stay blank.
+void editor_draw_row_text(erow *row, int x, int y, int text_width) {
+	int len = row->rsize - E.coloff;
+	if (len < 0) len = 0;
+	if (len > text_width) len = text_width;
+	char *c = &row->render[E.coloff];
+	unsigned char *hl = &row->hl[E.coloff];
+	int j = 0;
+
+	while (j < len) {
+		unsigned char ch = (unsigned char)c[j];
+		int style = editor_syntax_to_style(hl[j]);
+		if (ch >= 0x80 && ch < 0xc0) { //continuation byte of a character cut by the left edge
+			j++;
+			continue;
+		}
+		if (iscntrl(ch)) {
+			yed_tui_put(x + j, y, (ch <= 26) ? '@' + ch : '?', YED_STYLE_CONTROL);
+			j++;
+			continue;
+		}
+		int seq = utf8_sequence_length(ch);
+		if (seq > 1 && j + seq <= row->rsize - E.coloff) {
+			yed_tui_text(x + j, y, &c[j], seq, style);
+			j += seq;
+		} else {
+			yed_tui_put(x + j, y, ch < 0x80 ? ch : '?', style);
+			j++;
+		}
+	}
+}
+
+void editor_draw_rows(void) {
 	int y;
 
-	//space + "|" + space
+	//number + space + "│" + space
 	//E.numrows =0 -> row line width = 1
 	//E.numrows =100 -> row line width = 3
-	int gutter_width = editor_line_number_width()+3;
+	int line_width = editor_line_number_width();
+	int gutter_width = line_width+3;
 	int text_width = E.screen_cols - gutter_width;
 	if (text_width < 0) {
 		text_width = 0;
 	}
 
-
 	for(y=0;y<E.screen_rows;y++){
 		int filerow = y+E.rowoff;
+		char lineno[32];
 
 		if (filerow>=E.numrows) {
-			
-			char lineno[32];
-			int line_width = editor_line_number_width();
-			int gutter_len = snprintf(lineno, sizeof(lineno), "%*s | ", line_width, "");
-			ab_append(ab, lineno, gutter_len);
-
-			if (E.numrows==0 && y==E.screen_rows/3) { //welcome message
-				char welcome[80];
-				int welcome_len=snprintf(welcome,sizeof(welcome),
-			"YED editor -- version %s",YED_VERSION);
-
-				if (welcome_len > text_width) {
-					welcome_len = text_width;
-				}
-
-				int padding = (text_width - welcome_len)/2;
-				if (padding) {
-					ab_append(ab,"~",1);
-					padding--;
-				}
-
-				while(padding--){
-					ab_append(ab," ",1);
-				}
-
-				ab_append(ab,welcome,welcome_len);
-			} else { //not insert text
-				ab_append(ab,"~",1);
-			}
-
+			yed_tui_put(gutter_width, y, '~', YED_STYLE_EMPTY);
 		} else { //render text of file
-			int len = E.row[filerow].rsize - E.coloff;
-			if (len < 0) len = 0;
-			if (len > text_width) len = text_width; //setting text width
-			char *c = &E.row[filerow].render[E.coloff];
-			unsigned char *hl = &E.row[filerow].hl[E.coloff];
-			int current_color = -1;
-			int j;
-
-			char lineno[32];
-			int line_width = editor_line_number_width();
-			int gutter_len = snprintf(lineno, sizeof(lineno), "%*d | ", line_width, filerow + 1);
-			ab_append(ab, lineno, gutter_len);
-
-			for(j=0;j<len;j++){
-				if (iscntrl(c[j])) {
-					char sym = (c[j]<=26) ? '@'+c[j] : '?';
-					ab_append(ab,"\x1b[7m",4); //inverting colors
-					ab_append(ab,&sym,1);
-					ab_append(ab,"\x1b[m",3); //turn off inverting colors
-					if (current_color!=-1){
-						char buf[16];
-						int clen = snprintf(buf,sizeof(buf),"\x1b[%dm",current_color);
-						ab_append(ab,buf,clen);
-					}
-				}
-				else if (hl[j]==HL_NORMAL){  //print it in normal color
-					if (current_color != -1){
-						ab_append(ab,"\x1b[39m",5);
-						current_color = -1;
-					}
-					ab_append(ab,&c[j],1);
-				} else{ //print it in other color
-					int color=editor_syntax_to_color(hl[j]);
-					if (color != current_color) {
-						current_color = color;
-						char buf[16];
-						int clen=snprintf(buf,sizeof(buf),"\x1b[%dm",color);
-						ab_append(ab,buf,clen);
-					}
-					ab_append(ab,&c[j],1);
-				}
+			int current = filerow == E.cy;
+			if (current) {
+				yed_tui_fill(0, y, E.screen_cols, YED_STYLE_CURRENT_LINE);
 			}
-			ab_append(ab,"\x1b[39m",5); //reset white color
-			
+			int len = snprintf(lineno, sizeof(lineno), "%*d", line_width, filerow + 1);
+			yed_tui_text(0, y, lineno, len, current ? YED_STYLE_GUTTER_CURRENT : YED_STYLE_GUTTER);
+			editor_draw_row_text(&E.row[filerow], gutter_width, y, text_width);
 		}
-			
-		ab_append(ab,"\x1b[K",3); //clear from right of the cursor side
-		
-		ab_append(ab,"\r\n",2);
-		
+		yed_tui_put(line_width + 1, y, 0x2502, YED_STYLE_GUTTER_RULE); //│
+	}
+
+	//the gutter rule is the scroll bar's track
+	yed_tui_scroll_thumb(line_width + 1, 0, E.screen_rows, E.numrows, E.rowoff);
+
+	if (E.numrows == 0) {
+		yed_tui_welcome(gutter_width, 0, text_width, E.screen_rows, YED_VERSION);
 	}
 }
 
-void editor_draw_statusbar(struct abuf *ab) {
-	ab_append(ab,"\x1b[7m",4); //inverting colors
-	char status[80],rstatus[80];
-	int len = snprintf(status,sizeof(status),"%.20s - %d lines %s",
-	E.filename ? E.filename : "[No Name]",E.numrows,
-	E.dirty ? "(modified)" : "");
-	
-	int rlen = snprintf(rstatus,sizeof(rstatus),"%s | %d/%d",
-	E.syntax? E.syntax->file_type: "no filetype",E.cy+1,E.numrows);
-
-	if (len > E.screen_cols ){
-		len = E.screen_cols;
-	}
-	ab_append(ab,status,len);
-	while (len<E.screen_cols) {
-		if (E.screen_cols-len==rlen){
-			ab_append(ab,rstatus,rlen);
-			break;
-		} else{
-			ab_append(ab," ",1);
-			len++;
-		}
-	}
-	ab_append(ab,"\x1b[m",3); //turn off inverting colors
-	ab_append(ab,"\r\n",2);
+void editor_draw_statusbar(void) {
+	char rstatus[80];
+	snprintf(rstatus,sizeof(rstatus),"%s  Ln %d/%d  Col %d",
+	E.syntax? E.syntax->file_type: "plain text",E.cy+1,E.numrows,E.rx+1);
+	yed_tui_status_bar(E.screen_rows, E.filename ? E.filename : "[No Name]", E.dirty, rstatus);
 }
 
-void editor_draw_messagebar(struct abuf *ab) {
-	ab_append(ab,"\x1b[K",3); //clear from right of the cursor side for bottom of line
-	int msg_len=strlen(E.statusmsg);
-	if (msg_len > E.screen_cols){
-		msg_len = E.screen_cols;
-	}
-	if (msg_len && time(NULL)-E.statusmsg_time < 5) { //only show less 5 seconds
-		ab_append(ab,E.statusmsg,msg_len);
-	} 
+void editor_draw_messagebar(void) {
+	int visible = E.statusmsg[0] && time(NULL)-E.statusmsg_time < 5; //only show less 5 seconds
+	yed_tui_message_bar(E.screen_rows + 1, visible ? E.statusmsg : "");
 }
 
 void editor_refresh_screen() {
 	editor_scroll();
 
-	struct abuf ab = ABUF_INIT;
-	
-	ab_append(&ab,"\x1b[?25l",6); //hide cursor
-	ab_append(&ab,"\x1b[H",3);//setting cursor position
+	yed_tui_begin(E.screen_cols, E.screen_rows + 2);
+	editor_draw_rows();
+	editor_draw_statusbar();
+	editor_draw_messagebar();
 
-	editor_draw_rows(&ab);
-	editor_draw_statusbar(&ab);
-	editor_draw_messagebar(&ab);
+	size_t frame_len;
+	char *frame = yed_tui_render(&frame_len);
+
+	struct abuf ab = ABUF_INIT;
+	ab_append(&ab,"\x1b[?25l",6); //hide cursor
+	ab_append(&ab,frame,frame_len); //only the cells that changed
 
 	int gutter_width = editor_line_number_width() + 3;
 
@@ -1058,7 +1018,7 @@ void editor_refresh_screen() {
 
 	ab_append(&ab,"\x1b[?25h",6); //show cursor
 
-	write(STDOUT_FILENO,ab.b, ab.len); //cursor move to the top-left position
+	write(STDOUT_FILENO,ab.b, ab.len);
 	ab_free(&ab);
 }
 
@@ -1293,7 +1253,6 @@ int main(int argc,char *argv[]) {
 		editor_open(argv[1]);
 	}
 
-	editor_set_status_message("help: ctrl-s = save | ctrl-q = quit | ctrl-f = find");
 	
 
 	while (1) {

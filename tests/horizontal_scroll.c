@@ -4,7 +4,7 @@
 #undef write
 #undef main
 
-static char frame[4096];
+static char frame[1 << 16];
 static int failures;
 static int checks;
 
@@ -60,17 +60,10 @@ static void expect_frame(const char *name, int expected_column, const char *pref
 	}
 	expect_int(name, "cursor column", cursor_column, expected_column);
 
-	char line[sizeof(frame)];
-	int length = 0;
-	for (int i = 0; frame[i] && frame[i] != '\r'; i++) {
-		if (frame[i] == '\x1b' && frame[i + 1] == '[') {
-			i += 2;
-			while (frame[i] && !(frame[i] >= '@' && frame[i] <= '~')) i++;
-		} else {
-			line[length++] = frame[i];
-		}
-	}
-	line[length] = '\0';
+	char line[1024];
+	yed_tui_row_text(0, line, sizeof(line));
+	int length = 0; /* in cells: UTF-8 continuation bytes take none */
+	for (char *p = line; *p; p++) length += (*p & 0xc0) != 0x80;
 	checks++;
 	if (strncmp(line, prefix, strlen(prefix))) {
 		fprintf(stderr, "FAIL %s: row should start with [%s], got [%s]\n", name, prefix, line);
@@ -86,31 +79,31 @@ static void expect_frame(const char *name, int expected_column, const char *pref
 int main(void) {
 	setup_long_row(1);
 	move_cursor(ARROW_RIGHT, 75);
-	expect_frame("last visible text column", 80, "1 | ABCDEF");
+	expect_frame("last visible text column", 80, "1 │ ABCDEF");
 	move_cursor(ARROW_RIGHT, 1);
-	expect_frame("crossing the right edge scrolls immediately", 80, "1 | BCDEFG");
+	expect_frame("crossing the right edge scrolls immediately", 80, "1 │ BCDEFG");
 	move_cursor(ARROW_RIGHT, 4);
-	expect_frame("continued movement keeps cursor visible", 80, "1 | FGHIJK");
+	expect_frame("continued movement keeps cursor visible", 80, "1 │ FGHIJK");
 	move_cursor(ARROW_LEFT, 76);
-	expect_frame("crossing the left edge scrolls back", 5, "1 | EFGHIJ");
+	expect_frame("crossing the left edge scrolls back", 5, "1 │ EFGHIJ");
 	move_cursor(ARROW_LEFT, 4);
-	expect_frame("returning to line start restores the viewport", 5, "1 | ABCDEF");
+	expect_frame("returning to line start restores the viewport", 5, "1 │ ABCDEF");
 
 	setup_long_row(10);
 	move_cursor(ARROW_RIGHT, 75);
-	expect_frame("two-digit gutter reduces text width", 80, " 1 | BCDEFG");
+	expect_frame("two-digit gutter reduces text width", 80, " 1 ┃ BCDEFG");
 	setup_long_row(100);
 	move_cursor(ARROW_RIGHT, 74);
-	expect_frame("three-digit gutter reduces text width", 80, "  1 | BCDEFG");
+	expect_frame("three-digit gutter reduces text width", 80, "  1 ┃ BCDEFG");
 
 	setup_long_row(9);
 	move_cursor(ARROW_RIGHT, 75);
 	editor_insert_row(E.numrows, "A", 1);
 	editor_refresh_screen();
-	expect_frame("growing gutter scrolls the text", 80, " 1 | BCDEFG");
+	expect_frame("growing gutter scrolls the text", 80, " 1 ┃ BCDEFG");
 
 	const char *tab_rows[] = {"\tX", "a\tX", "ab\tX", "abc\tX", "abcd\tX", "\t\tX", "a\tb\tX"};
-	const char *tab_prefixes[] = {"1 |     X", "1 | a   X", "1 | ab  X", "1 | abc X", "1 | abcd    X", "1 |         X", "1 | a   b   X"};
+	const char *tab_prefixes[] = {"1 │     X", "1 │ a   X", "1 │ ab  X", "1 │ abc X", "1 │ abcd    X", "1 │         X", "1 │ a   b   X"};
 	const int tab_columns[] = {9, 9, 9, 9, 13, 13, 13};
 	for (size_t i = 0; i < sizeof(tab_rows) / sizeof(tab_rows[0]); i++) {
 		reset_editor();
@@ -125,16 +118,16 @@ int main(void) {
 	memcpy(tab_at_edge + 75, "\tX", 3);
 	editor_insert_row(0, tab_at_edge, 77);
 	move_cursor(ARROW_RIGHT, 76);
-	char expected_edge[81];
-	memcpy(expected_edge, "1 | ", 4);
-	memset(expected_edge + 4, 'A', 74);
-	memcpy(expected_edge + 78, " X", 3);
+	char expected_edge[83];
+	memcpy(expected_edge, "1 │ ", 6);
+	memset(expected_edge + 6, 'A', 74);
+	memcpy(expected_edge + 80, " X", 3);
 	expect_frame("Tab at right edge keeps cursor on the following character", 80, expected_edge);
 
 	setup_long_row(1);
 	E.screen_cols = 5;
 	move_cursor(ARROW_RIGHT, 1);
-	expect_frame("one-column text area scrolls immediately", 5, "1 | B");
+	expect_frame("one-column text area scrolls immediately", 5, "1 │ B");
 
 	reset_editor();
 	editor_insert_row(0, "A", 1);
