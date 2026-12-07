@@ -715,6 +715,35 @@ void editor_del_char() {
 	}
 }
 
+static int is_word_char(int c) {
+	return isalnum(c) || c=='_';
+}
+
+//delete the word before the cursor (ctrl + backspace):
+//spaces first, then a run of word characters or a run of punctuation
+void editor_del_word() {
+	if (E.cy == E.numrows || E.cx == 0) { //nothing to the left: behave like backspace
+		editor_del_char();
+		return;
+	}
+
+	while (E.cx > 0 && isspace((unsigned char)E.row[E.cy].chars[E.cx-1])) {
+		editor_del_char();
+	}
+	if (E.cx == 0) {
+		return;
+	}
+
+	int word = is_word_char((unsigned char)E.row[E.cy].chars[E.cx-1]);
+	while (E.cx > 0) {
+		unsigned char c = E.row[E.cy].chars[E.cx-1];
+		if (isspace(c) || is_word_char(c) != word) {
+			break;
+		}
+		editor_del_char();
+	}
+}
+
 //file i/o
 char *editor_rows_to_string(int *buflen) {
 	int totlen=0;
@@ -1194,8 +1223,12 @@ void editor_process_keypress() {
 			editor_find();
 			break;
 
+		case CTRL_KEY('h'): //most terminals send ctrl + backspace as ^H
+		case CTRL_KEY('w'): //vs code's terminal sends it as ^W
+			editor_del_word();
+			break;
+
 		case BACKSPACE:
-		case CTRL_KEY('h'):
 		case DEL_KEY:
 			if (c==DEL_KEY) { //delete right of the cursor character
 				editor_move_cursor(ARROW_RIGHT);

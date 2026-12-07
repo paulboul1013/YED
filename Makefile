@@ -27,7 +27,7 @@ clean:
 test: $(TUI_OBJECT)
 	@test_binary=$$(mktemp /tmp/yed-test.XXXXXX) || exit 1; \
 	trap 'rm -f "$$test_binary"' EXIT; \
-	for test_source in tests/line_numbers.c tests/horizontal_scroll.c tests/tui_screen.c tests/ctrl_arrow.c; do \
+	for test_source in tests/line_numbers.c tests/horizontal_scroll.c tests/tui_screen.c tests/ctrl_arrow.c tests/ctrl_backspace.c; do \
 		$(CC) "$$test_source" $(TUI_OBJECT) -o "$$test_binary" $(CFLAGS) $(LDLIBS) && "$$test_binary" || exit 1; \
 	done
 
